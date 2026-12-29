@@ -21,3 +21,19 @@ async def health():
         "status": "healthy",
         "service": "CORTEX Backend"
     }
+
+from app.core.supabase import supabase
+
+@app.get("/test-db")
+async def test_db():
+    try:
+        supabase.auth.get_session()
+        return {
+            "status": "connected",
+            "message": "Supabase client initialized successfully"
+        }
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": str(e)
+        }
