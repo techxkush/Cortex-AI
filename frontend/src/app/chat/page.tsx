@@ -16,6 +16,8 @@ interface Conversation {
   updated_at: string;
 }
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL;
+
 export default function ChatPage() {
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -25,9 +27,50 @@ export default function ChatPage() {
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [historyLoading, setHistoryLoading] = useState(true);
+  const [deletingConversationId, setDeletingConversationId] =
+    useState<string | null>(null);
 
   const router = useRouter();
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  // Get authenticated access token
+  const getAccessToken = async () => {
+    const {
+      data: { session },
+      error,
+    } = await supabase.auth.getSession();
+
+    if (error || !session) {
+      router.replace("/login");
+      throw new Error("Authentication required");
+    }
+
+    return session.access_token;
+  };
+
+  // API request helper
+  const apiRequest = async (
+    endpoint: string,
+    options: RequestInit = {}
+  ) => {
+    const token = await getAccessToken();
+
+    const response = await fetch(`${API_URL}${endpoint}`, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        ...options.headers,
+      },
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.detail || "API request failed");
+    }
+
+    return response.json();
+  };
 
   // Auto scroll
   useEffect(() => {
@@ -36,103 +79,80 @@ export default function ChatPage() {
     });
   }, [messages, loading]);
 
-  // Fetch conversation list
-  const fetchConversations = async (id: string) => {
-    const { data, error } = await supabase
-      .from("conversations")
-      .select("id, title, updated_at")
-      .eq("user_id", id)
-      .order("updated_at", { ascending: false });
-
-    if (error) {
-      console.error("Conversation fetch error:", error.message);
-      return;
+  // Fetch conversations
+  const fetchConversations = async () => {
+    try {
+      const data = await apiRequest("/conversations");
+      setConversations(data.conversations || []);
+    } catch (error) {
+      console.error("Conversation fetch error:", error);
     }
-
-    setConversations(data || []);
   };
 
-  // Load messages from selected conversation
+  // Load messages
   const loadConversation = async (id: string) => {
     setHistoryLoading(true);
 
-    const { data, error } = await supabase
-      .from("messages")
-      .select("role, content")
-      .eq("conversation_id", id)
-      .order("created_at", { ascending: true });
+    try {
+      const data = await apiRequest(
+        `/conversations/${id}/messages`
+      );
 
-    if (error) {
-      console.error("Message fetch error:", error.message);
+      const loadedMessages: Message[] = (data.messages || [])
+        .filter(
+          (msg: Message) =>
+            msg.role === "user" || msg.role === "assistant"
+        )
+        .map((msg: Message) => ({
+          role: msg.role,
+          content: msg.content,
+        }));
+
+      setMessages(loadedMessages);
+      setConversationId(id);
+    } catch (error) {
+      console.error("Message fetch error:", error);
+      alert("Unable to load conversation.");
+    } finally {
       setHistoryLoading(false);
-      return;
     }
-
-    const loadedMessages: Message[] = (data || [])
-      .filter(
-        (msg) => msg.role === "user" || msg.role === "assistant"
-      )
-      .map((msg) => ({
-        role: msg.role as "user" | "assistant",
-        content: msg.content,
-      }));
-
-    setMessages(loadedMessages);
-    setConversationId(id);
-    setHistoryLoading(false);
   };
 
-  // Initialize user and profile
+  // Initialize user
   useEffect(() => {
     const initializeUser = async () => {
-      const {
-        data: { user },
-        error,
-      } = await supabase.auth.getUser();
+      try {
+        const {
+          data: { user },
+          error,
+        } = await supabase.auth.getUser();
 
-      if (error || !user) {
-        router.replace("/login");
-        return;
-      }
+        if (error || !user) {
+          router.replace("/login");
+          return;
+        }
 
-      const { error: profileError } = await supabase
-        .from("profiles")
-        .upsert(
-          {
-            id: user.id,
-            full_name:
-              user.user_metadata?.full_name ||
-              user.email?.split("@")[0] ||
-              "CORTEX User",
-          },
-          { onConflict: "id" }
-        );
+        setUserId(user.id);
 
-      if (profileError) {
-        console.error("Profile creation failed:", profileError.message);
-        return;
-      }
+        // Ensure profile exists
+        await apiRequest("/profile", {
+          method: "POST",
+        });
 
-      setUserId(user.id);
+        // Fetch conversation history
+        const data = await apiRequest("/conversations");
+        const conversationData = data.conversations || [];
 
-      const { data: conversationData, error: conversationError } =
-        await supabase
-          .from("conversations")
-          .select("id, title, updated_at")
-          .eq("user_id", user.id)
-          .order("updated_at", { ascending: false });
+        setConversations(conversationData);
 
-      if (conversationError) {
-        console.error(conversationError.message);
-      } else {
-        setConversations(conversationData || []);
-
-        // Automatically load latest conversation
-        if (conversationData && conversationData.length > 0) {
+        if (conversationData.length > 0) {
           await loadConversation(conversationData[0].id);
         } else {
           setHistoryLoading(false);
         }
+      } catch (error) {
+        console.error("Initialization error:", error);
+        setHistoryLoading(false);
       }
     };
 
@@ -151,42 +171,36 @@ export default function ChatPage() {
     let activeConversationId = conversationId;
 
     try {
-      // Create new conversation if needed
+      // Create conversation if needed
       if (!activeConversationId) {
-        const { data: conversation, error } = await supabase
-          .from("conversations")
-          .insert({
-            user_id: userId,
+        const data = await apiRequest("/conversations", {
+          method: "POST",
+          body: JSON.stringify({
             title: userMessage.slice(0, 50),
-          })
-          .select("id, title, updated_at")
-          .single();
+          }),
+        });
 
-        if (error) throw error;
+        activeConversationId = data.conversation.id;
 
-        activeConversationId = conversation.id;
         setConversationId(activeConversationId);
 
         setConversations((prev) => [
-          conversation,
+          data.conversation,
           ...prev,
         ]);
       }
 
-      if (!activeConversationId) {
-        throw new Error("Conversation could not be created.");
-      }
-
-      // Save user message
-      const { error: userError } = await supabase
-        .from("messages")
-        .insert({
-          conversation_id: activeConversationId,
-          role: "user",
-          content: userMessage,
-        });
-
-      if (userError) throw userError;
+      // Save user message through backend
+      await apiRequest(
+        `/conversations/${activeConversationId}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            role: "user",
+            content: userMessage,
+          }),
+        }
+      );
 
       const updatedHistory = [
         ...messages,
@@ -199,37 +213,33 @@ export default function ChatPage() {
       setMessages(updatedHistory);
 
       // Get AI response
-      const res = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL}/chat`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            history: updatedHistory,
-          }),
-        }
-      );
+      const response = await fetch(`${API_URL}/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          history: updatedHistory,
+        }),
+      });
 
-      if (!res.ok) {
+      if (!response.ok) {
         throw new Error("Failed to get AI response");
       }
 
-      const data = await res.json();
+      const data = await response.json();
 
-      // Save assistant response
-      const { error: assistantError } = await supabase
-        .from("messages")
-        .insert({
-          conversation_id: activeConversationId,
-          role: "assistant",
-          content: data.response,
-        });
-
-      if (assistantError) {
-        console.error("Assistant save error:", assistantError.message);
-      }
+      // Save assistant response through backend
+      await apiRequest(
+        `/conversations/${activeConversationId}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            role: "assistant",
+            content: data.response,
+          }),
+        }
+      );
 
       setMessages((prev) => [
         ...prev,
@@ -239,16 +249,7 @@ export default function ChatPage() {
         },
       ]);
 
-      // Update conversation timestamp
-      await supabase
-        .from("conversations")
-        .update({
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", activeConversationId);
-
-      await fetchConversations(userId);
-
+      await fetchConversations();
     } catch (error) {
       console.error("Chat error:", error);
 
@@ -269,6 +270,40 @@ export default function ChatPage() {
     setMessages([]);
     setMessage("");
     setConversationId(null);
+  };
+
+  // Delete conversation
+  const deleteConversation = async (id: string) => {
+    if (deletingConversationId) return;
+
+    const confirmed = window.confirm(
+      "Are you sure you want to delete this conversation? This action cannot be undone."
+    );
+
+    if (!confirmed) return;
+
+    setDeletingConversationId(id);
+
+    try {
+      await apiRequest(`/conversations/${id}`, {
+        method: "DELETE",
+      });
+
+      setConversations((prev) =>
+        prev.filter((conversation) => conversation.id !== id)
+      );
+
+      if (conversationId === id) {
+        setMessages([]);
+        setMessage("");
+        setConversationId(null);
+      }
+    } catch (error) {
+      console.error("Delete conversation error:", error);
+      alert("Failed to delete conversation. Please try again.");
+    } finally {
+      setDeletingConversationId(null);
+    }
   };
 
   // Keyboard controls
@@ -327,17 +362,56 @@ export default function ChatPage() {
           )}
 
           {conversations.map((conversation) => (
-            <button
+            <div
               key={conversation.id}
-              onClick={() => loadConversation(conversation.id)}
-              className={`w-full text-left px-3 py-3 rounded-lg text-sm truncate transition ${
+              className={`group flex items-center gap-1 rounded-lg transition ${
                 conversationId === conversation.id
-                  ? "bg-zinc-800 text-white"
-                  : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  ? "bg-zinc-800"
+                  : "hover:bg-zinc-900"
               }`}
             >
-              {conversation.title}
-            </button>
+              <button
+                onClick={() => loadConversation(conversation.id)}
+                disabled={!!deletingConversationId}
+                className={`flex-1 min-w-0 text-left px-3 py-3 rounded-lg text-sm truncate transition ${
+                  conversationId === conversation.id
+                    ? "text-white"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                {conversation.title}
+              </button>
+
+              <button
+                onClick={() => deleteConversation(conversation.id)}
+                disabled={!!deletingConversationId}
+                title="Delete conversation"
+                aria-label={`Delete ${conversation.title}`}
+                className="shrink-0 mr-2 p-2 rounded-md text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition opacity-100 sm:opacity-0 sm:group-hover:opacity-100 disabled:opacity-40"
+              >
+                {deletingConversationId === conversation.id ? (
+                  <span className="text-xs">...</span>
+                ) : (
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M3 6h18" />
+                    <path d="M8 6V4h8v2" />
+                    <path d="M19 6l-1 14H6L5 6" />
+                    <path d="M10 11v5" />
+                    <path d="M14 11v5" />
+                  </svg>
+                )}
+              </button>
+            </div>
           ))}
 
         </div>
