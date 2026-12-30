@@ -2,7 +2,7 @@
 
 **Project:** CORTEX  
 **Description:** Personal AI Operating System  
-**Tech Stack:** Next.js, TypeScript, Tailwind CSS, FastAPI, Python, OpenAI API, LangGraph, Supabase, PostgreSQL.
+**Tech Stack:** Next.js, TypeScript, Tailwind CSS, FastAPI, Python, Google Gemini API, LangGraph, Supabase, PostgreSQL.
 
 ---
 
@@ -76,65 +76,65 @@
 
 ---
 
-## Day 4 — OpenAI API Integration ⏳
+## Day 4 — Gemini API Integration ✅
 
-- [ ] Configure OpenAI API key securely.
-- [ ] Add OpenAI SDK to backend.
-- [ ] Configure AI model.
-- [ ] Create AI service module.
-- [ ] Connect FastAPI with OpenAI.
-- [ ] Create basic AI response endpoint.
-- [ ] Test API responses.
-- [ ] Handle API errors.
+- [x] Configure Gemini API key securely in backend environment variables.
+- [x] Install Google GenAI SDK in backend.
+- [x] Configure and test Gemini Flash-Lite model.
+- [x] Create AI service module.
+- [x] Connect FastAPI with Gemini.
+- [x] Create `/chat` AI response endpoint.
+- [x] Test AI responses through Swagger.
+- [x] Add basic API error handling.
 
-**Status:** Pending
-
----
-
-## Day 5 — Chat Interface ⏳
-
-- [ ] Design CORTEX chat interface.
-- [ ] Create message input component.
-- [ ] Create user message component.
-- [ ] Create assistant message component.
-- [ ] Implement send message functionality.
-- [ ] Connect chat frontend with backend.
-- [ ] Display AI responses.
-- [ ] Add loading indicators.
-- [ ] Add error handling.
-
-**Status:** Pending
+**Status:** Completed
 
 ---
 
-## Day 6 — Conversation Management ⏳
+## Day 5 — Chat Interface ✅
+
+- [x] Design CORTEX chat interface.
+- [x] Create message input component.
+- [x] Create user message component.
+- [x] Create assistant message component.
+- [x] Implement send message functionality.
+- [x] Connect chat frontend with backend.
+- [x] Display AI responses.
+- [x] Add loading indicators.
+- [x] Add error handling.
+
+**Status:** Completed
+
+---
+
+## Day 6 — Conversation Management 🟡
 
 - [ ] Create conversation API endpoints.
-- [ ] Implement conversation creation.
-- [ ] Save messages in Supabase.
-- [ ] Fetch conversation history.
-- [ ] Display previous conversations.
-- [ ] Implement conversation switching.
+- [x] Implement conversation creation.
+- [x] Save user and assistant messages in Supabase.
+- [x] Fetch conversation history from Supabase.
+- [x] Display previous conversations in chat history sidebar.
+- [x] Implement conversation switching and message restoration.
 - [ ] Implement conversation deletion.
-- [ ] Add automatic conversation titles.
+- [x] Add automatic conversation titles using the first user message.
 
-**Status:** Pending
+**Status:** In Progress
 
 ---
 
-## Day 7 — AI Chat System ⏳
+## Day 7 — AI Chat System 🟡
 
-- [ ] Implement conversation context.
-- [ ] Send previous messages to the AI.
+- [x] Implement conversation context.
+- [x] Send previous messages to the AI.
 - [ ] Implement streaming responses.
 - [ ] Improve system prompt.
-- [ ] Add conversation history handling.
-- [ ] Test multi-turn conversations.
+- [x] Add conversation history handling.
+- [x] Test multi-turn conversations.
 - [ ] Improve response experience.
 
 **Milestone:** Functional AI Chat — CORTEX v0.1
 
-**Status:** Pending
+**Status:** In Progress
 
 ---
 
@@ -397,8 +397,8 @@
 | Architecture & Planning | Day 1 | ✅ Completed |
 | Frontend & Backend Setup | Day 2 | ✅ Completed |
 | Database & Authentication | Day 3 | ✅ Completed |
-| AI Integration | Day 4 | ⏳ Pending |
-| Functional AI Chat | Day 7 | ⏳ Pending |
+| AI Integration | Day 4 | ✅ Completed |
+| Functional AI Chat | Day 7 | 🟡 In Progress |
 | Persistent Memory | Day 9 | ⏳ Pending |
 | Agent MVP | Day 12 | ⏳ Pending |
 | Integrations | Day 17 | ⏳ Pending |
@@ -406,8 +406,8 @@
 | Voice & Digital Twin | Day 22 | ⏳ Pending |
 | Production Release | Day 24 | ⏳ Pending |
 
-**Current Progress: 3/24 Days Completed**
+**Current Progress: 5/24 Days Completed (20.8%)**
 
-**Current Phase:** Foundation & Authentication Completed
+**Current Phase:** Foundation, Authentication & Core AI Chat Completed; Conversation Management In Progress
 
-**Next Task:** Day 4 — OpenAI API Integration
+**Next Task:** Complete remaining conversation-management items (conversation deletion and API endpoint refactor), then continue with the Memory System.
