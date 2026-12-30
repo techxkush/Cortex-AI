@@ -17,6 +17,7 @@ interface Conversation {
 }
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL;
+const CONNECTION_TIMEOUT = 15000;
 
 export default function ChatPage() {
   const [message, setMessage] = useState("");
@@ -30,8 +31,13 @@ export default function ChatPage() {
   const [deletingConversationId, setDeletingConversationId] =
     useState<string | null>(null);
 
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [failedMessage, setFailedMessage] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(true);
+
   const router = useRouter();
   const bottomRef = useRef<HTMLDivElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Authentication
   const getAccessToken = async () => {
@@ -72,6 +78,31 @@ export default function ChatPage() {
     return response.json();
   };
 
+  // Detect network status
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      setChatError(null);
+    };
+
+    const handleOffline = () => {
+      setIsOnline(false);
+      abortControllerRef.current?.abort();
+      setChatError("Internet connection lost. Please reconnect and retry.");
+    };
+
+    setIsOnline(navigator.onLine);
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
   // Auto scroll
   useEffect(() => {
     bottomRef.current?.scrollIntoView({
@@ -91,12 +122,14 @@ export default function ChatPage() {
 
   // Load conversation
   const loadConversation = async (id: string) => {
+    if (loading) return;
+
     setHistoryLoading(true);
+    setChatError(null);
+    setFailedMessage(null);
 
     try {
-      const data = await apiRequest(
-        `/conversations/${id}/messages`
-      );
+      const data = await apiRequest(`/conversations/${id}/messages`);
 
       const loadedMessages: Message[] = (data.messages || [])
         .filter(
@@ -157,58 +190,121 @@ export default function ChatPage() {
     initializeUser();
   }, [router]);
 
-  // Send message with streaming and typewriter effect
-  const sendMessage = async () => {
-    if (!message.trim() || loading || !userId) return;
+  // Send message with timeout and streaming
+  const sendMessage = async (retry = false) => {
+    if (loading || !userId) return;
 
-    const userMessage = message.trim();
+    if (!retry && !message.trim()) return;
 
-    setMessage("");
+    if (!navigator.onLine) {
+      setIsOnline(false);
+      setChatError("No internet connection. Please reconnect and try again.");
+      return;
+    }
+
+    const userMessage = retry ? failedMessage : message.trim();
+
+    if (!userMessage) return;
+
+    setChatError(null);
     setLoading(true);
+
+    if (!retry) {
+      setMessage("");
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
     let activeConversationId = conversationId;
 
-    try {
-      // Create conversation if needed
-      if (!activeConversationId) {
-        const data = await apiRequest("/conversations", {
-          method: "POST",
-          body: JSON.stringify({
-            title: userMessage.slice(0, 50),
+    // Timeout helper
+    const withTimeout = async <T,>(promise: Promise<T>): Promise<T> => {
+      let timeoutId: ReturnType<typeof setTimeout>;
+
+      try {
+        return await Promise.race([
+          promise,
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(() => {
+              controller.abort();
+              reject(
+                new Error(
+                  "Connection timed out. Please check your internet and retry."
+                )
+              );
+            }, CONNECTION_TIMEOUT);
           }),
-        });
-
-        activeConversationId = data.conversation.id;
-
-        setConversationId(activeConversationId);
-
-        setConversations((prev) => [
-          data.conversation,
-          ...prev,
         ]);
+      } finally {
+        clearTimeout(timeoutId!);
       }
+    };
 
-      // Save user message
-      await apiRequest(
-        `/conversations/${activeConversationId}/messages`,
-        {
-          method: "POST",
-          body: JSON.stringify({
+    try {
+      let updatedHistory: Message[];
+
+      if (retry) {
+        // Reuse existing user message; don't save it twice
+        updatedHistory = [...messages];
+
+        if (
+          updatedHistory.length > 0 &&
+          updatedHistory[updatedHistory.length - 1].role === "assistant"
+        ) {
+          updatedHistory.pop();
+        }
+      } else {
+        // Create conversation if needed
+        if (!activeConversationId) {
+          const data = await apiRequest("/conversations", {
+            method: "POST",
+            body: JSON.stringify({
+              title: userMessage.slice(0, 50),
+            }),
+          });
+
+          activeConversationId = data.conversation.id;
+
+          setConversationId(activeConversationId);
+
+          setConversations((prev) => [
+            data.conversation,
+            ...prev,
+          ]);
+        }
+
+        if (!activeConversationId) {
+          throw new Error("Unable to create conversation.");
+        }
+
+        // Save user message
+        await apiRequest(
+          `/conversations/${activeConversationId}/messages`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              role: "user",
+              content: userMessage,
+            }),
+          }
+        );
+
+        updatedHistory = [
+          ...messages,
+          {
             role: "user",
             content: userMessage,
-          }),
-        }
-      );
+          },
+        ];
+      }
 
-      const updatedHistory: Message[] = [
-        ...messages,
-        {
-          role: "user",
-          content: userMessage,
-        },
-      ];
+      if (!activeConversationId) {
+        throw new Error("Conversation not found.");
+      }
 
-      // Show user message and empty assistant message
       setMessages([
         ...updatedHistory,
         {
@@ -220,36 +316,41 @@ export default function ChatPage() {
       const token = await getAccessToken();
 
       // Connect to streaming API
-      const response = await fetch(`${API_URL}/chat/stream`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          history: updatedHistory,
-        }),
-      });
+      const response = await withTimeout(
+        fetch(`${API_URL}/chat/stream`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            history: updatedHistory,
+          }),
+          signal: controller.signal,
+        })
+      );
 
       if (!response.ok) {
-        throw new Error("Failed to connect to CORTEX streaming API");
+        throw new Error("Failed to connect to CORTEX streaming API.");
       }
 
       if (!response.body) {
-        throw new Error("Streaming response body unavailable");
+        throw new Error("Streaming response unavailable.");
       }
 
-      // Read stream
-      const reader = response.body.getReader();
+      reader = response.body.getReader();
+
       const decoder = new TextDecoder();
 
       let assistantResponse = "";
       let displayedResponse = "";
       let streamDone = false;
 
-      // Read chunks from Gemini
+      // Read stream with inactivity timeout
       while (!streamDone) {
-        const { value, done } = await reader.read();
+        const result = await withTimeout(reader.read());
+
+        const { value, done } = result;
 
         streamDone = done;
 
@@ -263,7 +364,7 @@ export default function ChatPage() {
 
         // Detect backend error
         if (assistantResponse.includes("[CORTEX_ERROR]")) {
-          throw new Error("CORTEX response generation failed");
+          throw new Error("CORTEX response generation failed.");
         }
 
         // Typewriter effect
@@ -278,15 +379,12 @@ export default function ChatPage() {
             },
           ]);
 
-          // Typing speed: approximately 60 characters per second
-          await new Promise((resolve) =>
-            setTimeout(resolve, 5)
-          );
+          await new Promise((resolve) => setTimeout(resolve, 5));
         }
       }
 
       if (!assistantResponse.trim()) {
-        throw new Error("CORTEX returned an empty response");
+        throw new Error("CORTEX returned an empty response.");
       }
 
       // Save complete assistant response
@@ -301,10 +399,38 @@ export default function ChatPage() {
         }
       );
 
+      setFailedMessage(null);
+      setChatError(null);
+
       await fetchConversations();
 
     } catch (error) {
       console.error("Chat streaming error:", error);
+
+      controller.abort();
+
+      if (reader) {
+        await reader.cancel().catch(() => {});
+      }
+
+      let errorMessage = "Something went wrong. Please try again.";
+
+      if (!navigator.onLine) {
+        errorMessage =
+          "Internet connection lost. Please reconnect and retry.";
+        setIsOnline(false);
+      } else if (
+        error instanceof Error &&
+        error.name === "AbortError"
+      ) {
+        errorMessage =
+          "Connection interrupted. Please check your internet and retry.";
+      } else if (error instanceof Error) {
+        errorMessage = error.message;
+      }
+
+      setChatError(errorMessage);
+      setFailedMessage(userMessage);
 
       setMessages((prev) => {
         const updated = [...prev];
@@ -312,12 +438,11 @@ export default function ChatPage() {
 
         if (lastMessage?.role === "assistant") {
           lastMessage.content =
-            lastMessage.content ||
-            "Something went wrong. Please try again.";
+            lastMessage.content || "Response interrupted.";
         } else {
           updated.push({
             role: "assistant",
-            content: "Something went wrong. Please try again.",
+            content: "Response interrupted.",
           });
         }
 
@@ -325,6 +450,10 @@ export default function ChatPage() {
       });
 
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+
       setLoading(false);
     }
   };
@@ -336,6 +465,8 @@ export default function ChatPage() {
     setMessages([]);
     setMessage("");
     setConversationId(null);
+    setChatError(null);
+    setFailedMessage(null);
   };
 
   // Delete conversation
@@ -363,6 +494,8 @@ export default function ChatPage() {
         setMessages([]);
         setMessage("");
         setConversationId(null);
+        setChatError(null);
+        setFailedMessage(null);
       }
     } catch (error) {
       console.error("Delete conversation error:", error);
@@ -513,6 +646,12 @@ export default function ChatPage() {
 
           <div className="max-w-4xl mx-auto px-5 py-8">
 
+            {!isOnline && (
+              <div className="mb-5 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+                You are offline. Check your internet connection.
+              </div>
+            )}
+
             {messages.length === 0 && !historyLoading && (
               <div className="text-center mt-32">
                 <h2 className="text-3xl font-semibold">
@@ -572,6 +711,28 @@ export default function ChatPage() {
               <div ref={bottomRef} />
 
             </div>
+
+            {/* ERROR PANEL */}
+            {chatError && (
+              <div className="mt-5 rounded-xl border border-red-500/30 bg-red-500/10 p-4">
+
+                <p className="text-sm text-red-300">
+                  {chatError}
+                </p>
+
+                {failedMessage && (
+                  <button
+                    onClick={() => sendMessage(true)}
+                    disabled={loading || !isOnline}
+                    className="mt-3 rounded-lg bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-zinc-200 disabled:opacity-40"
+                  >
+                    Retry response
+                  </button>
+                )}
+
+              </div>
+            )}
+
           </div>
         </div>
 
@@ -590,11 +751,11 @@ export default function ChatPage() {
             />
 
             <button
-              onClick={sendMessage}
+              onClick={() => sendMessage(false)}
               disabled={loading || !message.trim() || !userId}
               className="rounded-xl bg-white text-black px-6 py-4 font-semibold disabled:opacity-40"
             >
-              Send
+              {loading ? "Sending..." : "Send"}
             </button>
 
           </div>
