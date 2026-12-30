@@ -1,11 +1,15 @@
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Literal
 
 from app.core.supabase import supabase, get_user_supabase
-from app.services.ai_service import generate_response
+from app.services.ai_service import (
+    generate_response,
+    generate_response_stream
+)
 
 
 # --------------------------------
@@ -330,3 +334,34 @@ async def chat(request: ChatRequest):
             status_code=500,
             detail=str(e)
         )
+
+
+# --------------------------------
+# AI CHAT STREAMING API
+# --------------------------------
+
+@app.post("/chat/stream")
+async def chat_stream(request: ChatRequest):
+
+    async def response_generator():
+
+        try:
+            history = [
+                message.model_dump()
+                for message in request.history
+            ]
+
+            async for chunk in generate_response_stream(history):
+                yield chunk
+
+        except Exception:
+            yield "\n[CORTEX_ERROR] Something went wrong while generating the response."
+
+    return StreamingResponse(
+        response_generator(),
+        media_type="text/plain",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no"
+        }
+    )

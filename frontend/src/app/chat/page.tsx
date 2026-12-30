@@ -33,7 +33,7 @@ export default function ChatPage() {
   const router = useRouter();
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // Get authenticated access token
+  // Authentication
   const getAccessToken = async () => {
     const {
       data: { session },
@@ -89,7 +89,7 @@ export default function ChatPage() {
     }
   };
 
-  // Load messages
+  // Load conversation
   const loadConversation = async (id: string) => {
     setHistoryLoading(true);
 
@@ -134,12 +134,10 @@ export default function ChatPage() {
 
         setUserId(user.id);
 
-        // Ensure profile exists
         await apiRequest("/profile", {
           method: "POST",
         });
 
-        // Fetch conversation history
         const data = await apiRequest("/conversations");
         const conversationData = data.conversations || [];
 
@@ -159,7 +157,7 @@ export default function ChatPage() {
     initializeUser();
   }, [router]);
 
-  // Send message
+  // Send message with streaming and typewriter effect
   const sendMessage = async () => {
     if (!message.trim() || loading || !userId) return;
 
@@ -190,7 +188,7 @@ export default function ChatPage() {
         ]);
       }
 
-      // Save user message through backend
+      // Save user message
       await apiRequest(
         `/conversations/${activeConversationId}/messages`,
         {
@@ -202,21 +200,31 @@ export default function ChatPage() {
         }
       );
 
-      const updatedHistory = [
+      const updatedHistory: Message[] = [
         ...messages,
         {
-          role: "user" as const,
+          role: "user",
           content: userMessage,
         },
       ];
 
-      setMessages(updatedHistory);
+      // Show user message and empty assistant message
+      setMessages([
+        ...updatedHistory,
+        {
+          role: "assistant",
+          content: "",
+        },
+      ]);
 
-      // Get AI response
-      const response = await fetch(`${API_URL}/chat`, {
+      const token = await getAccessToken();
+
+      // Connect to streaming API
+      const response = await fetch(`${API_URL}/chat/stream`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           history: updatedHistory,
@@ -224,42 +232,98 @@ export default function ChatPage() {
       });
 
       if (!response.ok) {
-        throw new Error("Failed to get AI response");
+        throw new Error("Failed to connect to CORTEX streaming API");
       }
 
-      const data = await response.json();
+      if (!response.body) {
+        throw new Error("Streaming response body unavailable");
+      }
 
-      // Save assistant response through backend
+      // Read stream
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+
+      let assistantResponse = "";
+      let displayedResponse = "";
+      let streamDone = false;
+
+      // Read chunks from Gemini
+      while (!streamDone) {
+        const { value, done } = await reader.read();
+
+        streamDone = done;
+
+        const chunk = decoder.decode(value, {
+          stream: !done,
+        });
+
+        if (!chunk) continue;
+
+        assistantResponse += chunk;
+
+        // Detect backend error
+        if (assistantResponse.includes("[CORTEX_ERROR]")) {
+          throw new Error("CORTEX response generation failed");
+        }
+
+        // Typewriter effect
+        for (const character of chunk) {
+          displayedResponse += character;
+
+          setMessages([
+            ...updatedHistory,
+            {
+              role: "assistant",
+              content: displayedResponse,
+            },
+          ]);
+
+          // Typing speed: approximately 60 characters per second
+          await new Promise((resolve) =>
+            setTimeout(resolve, 5)
+          );
+        }
+      }
+
+      if (!assistantResponse.trim()) {
+        throw new Error("CORTEX returned an empty response");
+      }
+
+      // Save complete assistant response
       await apiRequest(
         `/conversations/${activeConversationId}/messages`,
         {
           method: "POST",
           body: JSON.stringify({
             role: "assistant",
-            content: data.response,
+            content: assistantResponse,
           }),
         }
       );
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: data.response,
-        },
-      ]);
-
       await fetchConversations();
-    } catch (error) {
-      console.error("Chat error:", error);
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: "Something went wrong. Please try again.",
-        },
-      ]);
+    } catch (error) {
+      console.error("Chat streaming error:", error);
+
+      setMessages((prev) => {
+        const updated = [...prev];
+        const lastMessage = updated[updated.length - 1];
+
+        if (lastMessage?.role === "assistant") {
+          lastMessage.content =
+            lastMessage.content ||
+            "Something went wrong. Please try again.";
+        } else {
+          updated.push({
+            role: "assistant",
+            content: "Something went wrong. Please try again.",
+          });
+        }
+
+        return updated;
+      });
+
     } finally {
       setLoading(false);
     }
@@ -267,6 +331,8 @@ export default function ChatPage() {
 
   // New chat
   const clearChat = () => {
+    if (loading) return;
+
     setMessages([]);
     setMessage("");
     setConversationId(null);
@@ -274,7 +340,7 @@ export default function ChatPage() {
 
   // Delete conversation
   const deleteConversation = async (id: string) => {
-    if (deletingConversationId) return;
+    if (deletingConversationId || loading) return;
 
     const confirmed = window.confirm(
       "Are you sure you want to delete this conversation? This action cannot be undone."
@@ -335,7 +401,8 @@ export default function ChatPage() {
         <div className="p-4">
           <button
             onClick={clearChat}
-            className="w-full rounded-xl bg-white text-black py-3 font-semibold hover:bg-zinc-200 transition"
+            disabled={loading}
+            className="w-full rounded-xl bg-white text-black py-3 font-semibold hover:bg-zinc-200 transition disabled:opacity-40"
           >
             + New Chat
           </button>
@@ -372,7 +439,7 @@ export default function ChatPage() {
             >
               <button
                 onClick={() => loadConversation(conversation.id)}
-                disabled={!!deletingConversationId}
+                disabled={!!deletingConversationId || loading}
                 className={`flex-1 min-w-0 text-left px-3 py-3 rounded-lg text-sm truncate transition ${
                   conversationId === conversation.id
                     ? "text-white"
@@ -384,7 +451,7 @@ export default function ChatPage() {
 
               <button
                 onClick={() => deleteConversation(conversation.id)}
-                disabled={!!deletingConversationId}
+                disabled={!!deletingConversationId || loading}
                 title="Delete conversation"
                 aria-label={`Delete ${conversation.title}`}
                 className="shrink-0 mr-2 p-2 rounded-md text-zinc-500 hover:text-red-400 hover:bg-red-500/10 transition opacity-100 sm:opacity-0 sm:group-hover:opacity-100 disabled:opacity-40"
@@ -484,16 +551,23 @@ export default function ChatPage() {
                       <ReactMarkdown>
                         {msg.content}
                       </ReactMarkdown>
+
+                      {loading &&
+                        msg.role === "assistant" &&
+                        index === messages.length - 1 && (
+                          <span className="inline-block w-1.5 h-4 bg-white ml-1 animate-pulse align-middle" />
+                        )}
                     </div>
                   </div>
                 </div>
               ))}
 
-              {loading && (
-                <div className="text-sm text-zinc-400 animate-pulse">
-                  CORTEX is thinking...
-                </div>
-              )}
+              {loading &&
+                messages[messages.length - 1]?.role !== "assistant" && (
+                  <div className="text-sm text-zinc-400 animate-pulse">
+                    CORTEX is thinking...
+                  </div>
+                )}
 
               <div ref={bottomRef} />
 

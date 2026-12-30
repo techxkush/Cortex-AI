@@ -52,3 +52,27 @@ async def generate_response(history: list) -> str:
     )
 
     return response.text or "I couldn't generate a response."
+
+async def generate_response_stream(history: list):
+
+    formatted_history = []
+
+    for message in history:
+        role = "model" if message["role"] == "assistant" else "user"
+
+        formatted_history.append({
+            "role": role,
+            "parts": [{"text": message["content"]}]
+        })
+
+    stream = await client.aio.models.generate_content_stream(
+        model=MODEL_NAME,
+        contents=formatted_history,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION
+        )
+    )
+
+    async for chunk in stream:
+        if chunk.text:
+            yield chunk.text
