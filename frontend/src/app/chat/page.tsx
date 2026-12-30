@@ -2,6 +2,8 @@
 
 import { useState, useRef, useEffect } from "react";
 import ReactMarkdown from "react-markdown";
+import { supabase } from "@/lib/supabase";
+import { useRouter } from "next/navigation";
 
 interface Message {
   role: "user" | "assistant";
@@ -12,6 +14,8 @@ export default function ChatPage() {
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
+  const router = useRouter();
+  const [userId, setUserId] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -19,8 +23,44 @@ export default function ChatPage() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
 
+  useEffect(() => {
+  const initializeUser = async () => {
+    const {
+      data: { user },
+      error,
+    } = await supabase.auth.getUser();
+
+    if (error || !user) {
+      router.replace("/login");
+      return;
+    }
+
+    const { error: profileError } = await supabase
+      .from("profiles")
+      .upsert(
+        {
+          id: user.id,
+          full_name:
+            user.user_metadata?.full_name ||
+            user.email?.split("@")[0] ||
+            "CORTEX User",
+        },
+        { onConflict: "id" }
+      );
+
+    if (profileError) {
+      console.error("Profile creation failed:", profileError.message);
+      return;
+    }
+
+    setUserId(user.id);
+  };
+
+  initializeUser();
+}, [router]);
+
   const sendMessage = async () => {
-    if (!message.trim() || loading) return;
+    if (!message.trim() || loading || !userId) return;
 
     const userMessage = message.trim();
 
@@ -180,7 +220,7 @@ export default function ChatPage() {
 
           <button
             onClick={sendMessage}
-            disabled={loading || !message.trim()}
+            disabled={loading || !message.trim() || !userId}
             className="rounded-xl bg-white text-black px-6 py-4 font-semibold disabled:opacity-40"
           >
             Send
