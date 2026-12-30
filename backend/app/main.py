@@ -1,4 +1,9 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from app.services.ai_service import generate_response
+
+class ChatRequest(BaseModel):
+    message: str
 
 app = FastAPI(
     title="CORTEX API",
@@ -47,3 +52,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.post("/chat")
+async def chat(request: ChatRequest):
+    try:
+        response = await generate_response(request.message)
+
+        return {
+            "success": True,
+            "response": response
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
