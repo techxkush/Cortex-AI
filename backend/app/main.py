@@ -2,8 +2,13 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from app.services.ai_service import generate_response
 
+class Message(BaseModel):
+    role: str
+    content: str
+
+
 class ChatRequest(BaseModel):
-    message: str
+    history: list[Message]
 
 app = FastAPI(
     title="CORTEX API",
@@ -56,7 +61,9 @@ app.add_middleware(
 @app.post("/chat")
 async def chat(request: ChatRequest):
     try:
-        response = await generate_response(request.message)
+        response = await generate_response(
+            [message.model_dump() for message in request.history]
+        )
 
         return {
             "success": True,
