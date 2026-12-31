@@ -6,9 +6,11 @@ from pydantic import BaseModel, Field
 from typing import Literal, Optional
 
 from app.core.supabase import supabase, get_user_supabase
+
 from app.services.ai_service import (
     generate_response,
-    generate_response_stream
+    generate_response_stream,
+    extract_memories
 )
 
 
@@ -55,8 +57,6 @@ class MessageCreate(BaseModel):
     content: str
 
 
-# MEMORY MODELS
-
 class MemoryCreate(BaseModel):
     content: str = Field(min_length=1)
     category: Literal["personal", "project", "preference"]
@@ -84,7 +84,6 @@ def get_current_user(
 
     try:
         user_client = get_user_supabase(token)
-
         response = user_client.auth.get_user(token)
 
         if not response.user:
@@ -324,8 +323,6 @@ async def save_message(
 # MEMORY APIs
 # --------------------------------
 
-# CREATE MEMORY
-
 @app.post("/memories")
 async def create_memory(
     request: MemoryCreate,
@@ -352,8 +349,6 @@ async def create_memory(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# FETCH USER MEMORIES
-
 @app.get("/memories")
 async def get_memories(
     current_user: dict = Depends(get_current_user)
@@ -378,8 +373,6 @@ async def get_memories(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-
-# UPDATE MEMORY
 
 @app.put("/memories/{memory_id}")
 async def update_memory(
@@ -427,8 +420,6 @@ async def update_memory(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# DELETE MEMORY
-
 @app.delete("/memories/{memory_id}")
 async def delete_memory(
     memory_id: str,
@@ -469,10 +460,18 @@ async def delete_memory(
 # --------------------------------
 
 @app.post("/chat")
-async def chat(request: ChatRequest):
+async def chat(
+    request: ChatRequest,
+    current_user: dict = Depends(get_current_user)
+):
     try:
         response = await generate_response(
-            [message.model_dump() for message in request.history]
+            history=[
+                message.model_dump()
+                for message in request.history
+            ],
+            user_client=current_user["client"],
+            user_id=current_user["id"]
         )
 
         return {
@@ -488,25 +487,85 @@ async def chat(request: ChatRequest):
 
 
 # --------------------------------
-# AI CHAT STREAMING API
+# AI CHAT STREAMING + AUTO MEMORY
 # --------------------------------
 
 @app.post("/chat/stream")
-async def chat_stream(request: ChatRequest):
+async def chat_stream(
+    request: ChatRequest,
+    current_user: dict = Depends(get_current_user)
+):
+
+    user_client = current_user["client"]
+    user_id = current_user["id"]
+
+    history = [
+        message.model_dump()
+        for message in request.history
+    ]
 
     async def response_generator():
 
-        try:
-            history = [
-                message.model_dump()
-                for message in request.history
-            ]
+        generation_successful = False
 
-            async for chunk in generate_response_stream(history):
+        try:
+
+            # Retrieve memories and generate response
+            async for chunk in generate_response_stream(
+                history,
+                user_client=user_client,
+                user_id=user_id
+            ):
                 yield chunk
 
-        except Exception:
-            yield "\n[CORTEX_ERROR] Something went wrong while generating the response."
+            generation_successful = True
+
+        except Exception as e:
+
+            print(f"Chat streaming error: {e}")
+
+            yield (
+                "\n[CORTEX_ERROR] "
+                "Something went wrong while generating the response."
+            )
+
+        # --------------------------------
+        # AUTOMATIC MEMORY EXTRACTION
+        # --------------------------------
+
+        if generation_successful:
+
+            try:
+
+                memories = await extract_memories(history)
+
+                for memory in memories:
+
+                    # Check for exact duplicate
+                    existing = (
+                        user_client.table("memories")
+                        .select("id")
+                        .eq("user_id", user_id)
+                        .eq("content", memory["content"])
+                        .limit(1)
+                        .execute()
+                    )
+
+                    if existing.data:
+                        continue
+
+                    # Save new memory
+                    user_client.table("memories").insert({
+                        "user_id": user_id,
+                        "content": memory["content"],
+                        "category": memory["category"],
+                        "importance": memory["importance"],
+                        "source": "conversation"
+                    }).execute()
+
+            except Exception as e:
+
+                print(f"Automatic memory saving error: {e}")
 
     return StreamingResponse(
         response_generator(),
